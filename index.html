@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CounterBridge — two-way sign communication for service counters</title>
+<style>
+:root{--bg:#0b1220;--card:#131c30;--ink:#f4f7ff;--mut:#a9b7d6;--acc:#ffd166;--acc2:#4cc9f0;--ok:#06d6a0;--bad:#ef476f}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--ink)}
+header{padding:20px 24px;border-bottom:3px solid var(--acc)}
+h1{margin:0;font-size:34px}h1 span{color:var(--acc)}
+.sub{color:var(--mut);font-size:18px;margin-top:6px;max-width:900px}
+main{display:grid;grid-template-columns:1fr 1fr;gap:18px;padding:18px 24px;max-width:1300px;margin:auto}
+@media(max-width:820px){main{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid #26355c;border-radius:16px;padding:18px}
+.card h2{margin:0 0 4px;font-size:24px}.who{color:var(--acc2);font-weight:700;letter-spacing:.06em;text-transform:uppercase;font-size:13px}
+.big{font-size:30px;line-height:1.35;min-height:86px;background:#0a0f1d;border:2px dashed #33477c;border-radius:12px;padding:14px;margin:12px 0}
+button{background:var(--acc);color:#111;border:0;border-radius:10px;padding:14px 18px;font-size:18px;font-weight:700;cursor:pointer;margin:4px 4px 4px 0}
+button.alt{background:var(--acc2)}button.ghost{background:transparent;color:var(--ink);border:2px solid #3b4f85}
+button:focus-visible,input:focus-visible,textarea:focus-visible{outline:4px solid var(--ok);outline-offset:2px}
+input,textarea,select{width:100%;font-size:18px;padding:12px;border-radius:10px;border:2px solid #33477c;background:#0a0f1d;color:var(--ink);margin:6px 0}
+video{width:100%;border-radius:12px;background:#000;aspect-ratio:16/9}
+.phrases{display:flex;flex-wrap:wrap;gap:8px}.phrases button{background:#1d2a4a;color:var(--ink);font-size:16px;padding:10px 14px}
+#log{grid-column:1/-1}#logList{font-size:19px;line-height:1.6}
+.tag{display:inline-block;padding:2px 10px;border-radius:99px;font-size:13px;font-weight:700;margin-right:8px}
+.tag.deaf{background:var(--acc);color:#111}.tag.hear{background:var(--acc2);color:#111}.tag.sys{background:#33477c}
+.confirm{border:3px solid var(--ok);border-radius:12px;padding:14px;margin-top:12px;display:none}
+.note{color:var(--mut);font-size:15px}
+#demoBanner{background:#3a2b00;border:2px solid var(--acc);color:#ffe9b0;padding:12px 18px;margin:16px 24px 0;border-radius:12px;font-size:17px;max-width:1252px;margin-inline:auto}
+footer{padding:18px 24px;color:var(--mut);max-width:1300px;margin:auto}
+</style>
+</head>
+<body>
+<header>
+<h1>Counter<span>Bridge</span></h1>
+<p class="sub">Two-way communication at service counters — clinics, campus offices, pharmacies, classrooms. The Deaf visitor signs; staff read clear text. Staff reply in text or speech; the visitor reads it big, or watches it signed by an avatar. Every message is confirmed before it counts.</p>
+</header>
+<div id="demoBanner"><strong>Demo mode:</strong> no Sign-Speak API key is connected yet, so signing is simulated with a labelled sample conversation. Paste a hackathon API key below to switch on live IRIS 5 recognition and avatar generation. Typed chat works either way — that is the fallback, by design.</div>
+<main>
+<section class="card" aria-label="Deaf visitor side">
+<div class="who">Side A · Deaf visitor</div>
+<h2>Sign to the counter</h2>
+<video id="cam" autoplay muted playsinline aria-label="Camera preview"></video>
+<div>
+<button id="camBtn">Start camera</button>
+<button id="signBtn" class="alt">Translate my signing</button>
+<button id="demoSignBtn" class="ghost">Simulate a signed message (demo)</button>
+</div>
+<label>Or upload a signing video <input type="file" id="vidFile" accept="video/*"></label>
+<div class="big" id="deafOut" aria-live="polite">Your translated message will appear here, big and clear.</div>
+<div class="confirm" id="confirmBox">
+<p style="font-size:20px;margin:0 0 10px">Is this what you meant? <strong id="confirmText"></strong></p>
+<button id="yesBtn">Yes, send it</button>
+<button id="noBtn" class="ghost">No, let me redo</button>
+</div>
+<h3>Quick phrases (no camera needed)</h3>
+<div class="phrases" id="phrases"></div>
+</section>
+<section class="card" aria-label="Staff side">
+<div class="who">Side B · Staff / hearing person</div>
+<h2>Reply to the visitor</h2>
+<div class="big" id="staffOut" aria-live="polite">The visitor's message will appear here for staff.</div>
+<label for="staffText">Type your reply</label>
+<textarea id="staffText" rows="3" placeholder="e.g. Your appointment is moved to 3 PM. Please bring your ID card."></textarea>
+<div>
+<button id="sendTextBtn">Show as big text</button>
+<button id="avatarBtn" class="alt">Show as signing avatar</button>
+<button id="speakBtn" class="ghost">Speak it aloud</button>
+</div>
+<video id="avatarVid" controls playsinline aria-label="Signing avatar video" style="display:none"></video>
+<p class="note">Staff never need to know sign language. The visitor chooses how to receive the reply: big text, avatar, or both.</p>
+</section>
+<section class="card" id="log" aria-label="Conversation log">
+<h2>Conversation record</h2>
+<p class="note">Both sides see the same record. Nothing is sent to a server in demo mode; with a key, only the clip/text you submit goes to the Sign-Speak API.</p>
+<ol id="logList"></ol>
+<button id="clearBtn" class="ghost">Clear record</button>
+</section>
+<section class="card" style="grid-column:1/-1" aria-label="API settings">
+<h2>Sign-Speak API (IRIS 5)</h2>
+<label for="apiKey">Hackathon API key (stored only in this browser tab)</label>
+<input id="apiKey" type="password" autocomplete="off" placeholder="Paste key from client.sign-speak.com">
+<label for="model">Recognition model</label>
+<select id="model">
+<option value="iris.5.glimpse">iris.5.glimpse — fastest</option>
+<option value="iris.5.glance" selected>iris.5.glance — balanced (default)</option>
+<option value="iris.5.view">iris.5.view — more accurate</option>
+<option value="iris.5.gaze">iris.5.gaze — most accurate, long video</option>
+</select>
+<p class="note" id="apiStatus">Status: demo mode. Endpoints used: POST /v1/sign/translations (sign → text) and POST /v1/sign/generations (text → avatar), Bearer auth, per docs.sign-speak.com.</p>
+</section>
+</main>
+<footer>Built for the IRIS 5 Hackathon (Sign-Speak). CounterBridge is a communication aid, not a replacement for qualified interpreters in medical, legal, or emergency settings.</footer>
+<script>
+const $=id=>document.getElementById(id);
+const API='https://api.sign-speak.com/v1';
+let pending='';
+const demoLines=[
+ "Hello, I have an appointment at two o'clock. My name is on the list.",
+ "I need to refill my prescription, please. The same medicine as last month.",
+ "Can you write down the price and when it will be ready?",
+ "Thank you. Please face me when you speak so I can follow."
+];
+let demoIdx=0;
+function log(who,text){
+ const li=document.createElement('li');
+ li.innerHTML='<span class="tag '+(who==='Visitor'?'deaf':who==='Staff'?'hear':'sys')+'">'+who+'</span>';
+ li.appendChild(document.createTextNode(text));
+ $('logList').appendChild(li);
+}
+function propose(text){
+ pending=text;
+ $('deafOut').textContent=text;
+ $('confirmText').textContent='"'+text+'"';
+ $('confirmBox').style.display='block';
+}
+$('yesBtn').onclick=()=>{
+ $('staffOut').textContent=pending;
+ log('Visitor',pending);
+ $('confirmBox').style.display='none';
+ pending='';
+};
+$('noBtn').onclick=()=>{$('confirmBox').style.display='none';$('deafOut').textContent='Okay — sign again, or pick a quick phrase below.';};
+$('demoSignBtn').onclick=()=>{propose(demoLines[demoIdx++%demoLines.length]);};
+const phrases=["I am Deaf. Please write, or use this screen.","I have an appointment.","I need help, please.","How much does it cost?","When will it be ready?","Please repeat that slowly.","Thank you very much."];
+phrases.forEach(p=>{const b=document.createElement('button');b.textContent=p;b.onclick=()=>propose(p);$('phrases').appendChild(b);});
+let stream=null,recorder=null,chunks=[];
+$('camBtn').onclick=async()=>{
+ try{stream=await navigator.mediaDevices.getUserMedia({video:true,audio:false});
+ $('cam').srcObject=stream;$('camBtn').textContent='Camera on';}
+ catch(e){$('deafOut').textContent='Camera blocked. You can upload a video or use quick phrases — the counter still works.';}
+};
+async function fileToB64(file){return new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(r.result.split(',')[1]);r.onerror=rej;r.readAsDataURL(file);});}
+async function translateVideoB64(b64){
+ const key=$('apiKey').value.trim();
+ if(!key){$('deafOut').textContent='Demo mode: paste an API key below for live IRIS 5 translation, or use "Simulate a signed message".';return;}
+ $('deafOut').textContent='Translating with '+$('model').value+' …';
+ try{
+  const r=await fetch(API+'/sign/translations',{method:'POST',headers:{'Authorization':'Bearer '+key,'Content-Type':'application/json'},
+   body:JSON.stringify({model:$('model').value,video_base64:b64})});
+  const j=await r.json();
+  const text=j.text||j.transcript||(j.segments||[]).map(s=>s.text).join(' ')||JSON.stringify(j).slice(0,300);
+  propose(text);
+ }catch(e){$('deafOut').textContent='Translation failed ('+e.message+'). Fallback: quick phrases or typed chat still work.';}
+}
+$('vidFile').onchange=async e=>{const f=e.target.files[0];if(f)translateVideoB64(await fileToB64(f));};
+$('signBtn').onclick=()=>{
+ if(!stream){$('deafOut').textContent='Start the camera first, upload a video, or simulate a message in demo mode.';return;}
+ if(recorder&&recorder.state==='recording'){recorder.stop();$('signBtn').textContent='Translate my signing';return;}
+ chunks=[];recorder=new MediaRecorder(stream);
+ recorder.ondataavailable=e=>chunks.push(e.data);
+ recorder.onstop=async()=>{const blob=new Blob(chunks,{type:recorder.mimeType});translateVideoB64(await fileToB64(blob));};
+ recorder.start();$('signBtn').textContent='Stop & translate';
+ $('deafOut').textContent='Recording… sign now, then press Stop & translate.';
+};
+$('sendTextBtn').onclick=()=>{
+ const t=$('staffText').value.trim();if(!t)return;
+ $('deafOut').textContent=t;log('Staff',t);
+};
+$('speakBtn').onclick=()=>{
+ const t=$('staffText').value.trim();if(!t)return;
+ speechSynthesis.speak(new SpeechSynthesisUtterance(t));log('Staff','(spoken) '+t);
+};
+$('avatarBtn').onclick=async()=>{
+ const t=$('staffText').value.trim();if(!t)return;
+ const key=$('apiKey').value.trim();
+ if(!key){$('deafOut').textContent=t+'  [Demo mode: with an API key this reply is also signed by the Sign-Speak avatar.]';log('Staff',t);return;}
+ $('deafOut').textContent='Generating signing avatar …';
+ try{
+  const r=await fetch(API+'/sign/generations',{method:'POST',headers:{'Authorization':'Bearer '+key,'Content-Type':'application/json'},
+   body:JSON.stringify({text:t})});
+  const j=await r.json();
+  const url=j.video_url||j.url||j.output_url;
+  if(url){$('avatarVid').src=url;$('avatarVid').style.display='block';$('avatarVid').play();}
+  $('deafOut').textContent=t;log('Staff',t);
+ }catch(e){$('deafOut').textContent=t+'  [Avatar failed: '+e.message+' — big text fallback shown.]';log('Staff',t);}
+};
+$('clearBtn').onclick=()=>{$('logList').innerHTML='';};
+$('apiKey').oninput=()=>{
+ const on=$('apiKey').value.trim().length>0;
+ $('demoBanner').style.display=on?'none':'block';
+ $('apiStatus').textContent=on?'Status: live mode — IRIS 5 recognition + avatar generation via Sign-Speak API.':'Status: demo mode.';
+};
+log('System','Counter ready. Visitor: sign, upload, or pick a phrase. Staff: reply in text, avatar, or speech.');
+</script>
+</body>
+</html>
