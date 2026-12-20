@@ -68,6 +68,7 @@ footer{padding:18px 24px;color:var(--mut);max-width:1300px;margin:auto}
 <button id="speakBtn" class="ghost">Speak it aloud</button>
 </div>
 <video id="avatarVid" controls playsinline aria-label="Signing avatar video" style="display:none"></video>
+<p class="note" id="avatarStatus" aria-live="polite"></p>
 <p class="note">Staff never need to know sign language. The visitor chooses how to receive the reply: big text, avatar, or both.</p>
 </section>
 <section class="card" id="log" aria-label="Conversation log">
@@ -87,7 +88,7 @@ footer{padding:18px 24px;color:var(--mut);max-width:1300px;margin:auto}
 <option value="iris.5.view">iris.5.view — more accurate</option>
 <option value="iris.5.gaze">iris.5.gaze — most accurate, long video</option>
 </select>
-<p class="note" id="apiStatus">Status: demo mode. Endpoints used: POST /v1/sign/translations (sign → text) and POST /v1/sign/generations (text → avatar), Bearer auth, per docs.sign-speak.com.</p>
+<p class="note" id="apiStatus">Status: demo mode. Endpoints used: POST /v1/sign/translations (sign → text) and POST /v1/sign/generations (text → avatar), Bearer auth, per docs.sign-speak.com. Both are background jobs: the app polls until completed and shows the HTTP status and any API error here — failures are never hidden behind the text fallback.</p>
 </section>
 </main>
 <footer>Built for the IRIS 5 Hackathon (Sign-Speak). CounterBridge is a communication aid, not a replacement for qualified interpreters in medical, legal, or emergency settings.</footer>
@@ -131,25 +132,58 @@ $('camBtn').onclick=async()=>{
  catch(e){$('deafOut').textContent='Camera blocked. You can upload a video or use quick phrases — the counter still works.';}
 };
 async function fileToB64(file){return new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(r.result.split(',')[1]);r.onerror=rej;r.readAsDataURL(file);});}
-async function translateVideoB64(b64){
+function setStatus(msg){$('apiStatus').textContent=msg;console.log('[CounterBridge]',msg);}
+async function apiCall(method,path,key,body){
+ const r=await fetch(API+path,{method,headers:{'Authorization':'Bearer '+key,'Content-Type':'application/json'},
+  body:body?JSON.stringify(body):undefined});
+ let j=null;try{j=await r.json();}catch(e){}
+ console.log('[CounterBridge]',method,path,'HTTP',r.status,j);
+ if(!r.ok){
+  const err=(j&&j.error)?(j.error.code+': '+j.error.message):'HTTP '+r.status;
+  throw new Error('HTTP '+r.status+' — '+err+((j&&j.request_id)?' (request_id '+j.request_id+')':''));
+ }
+ return {status:r.status,json:j};
+}
+async function pollJob(path,key,onStatus){
+ const deadline=Date.now()+5*60*1000;
+ while(Date.now()<deadline){
+  const {json}=await apiCall('GET',path,key);
+  onStatus(json.status);
+  if(json.status==='completed')return json;
+  if(json.status==='failed'||json.status==='canceled'){
+   const err=json.error?(json.error.code+': '+json.error.message):json.status;
+   throw new Error('Job '+json.status+' — '+err);
+  }
+  await new Promise(res=>setTimeout(res,2000));
+ }
+ throw new Error('Job still running after 5 minutes — check again later.');
+}
+async function translateVideoB64(b64,mime){
  const key=$('apiKey').value.trim();
  if(!key){$('deafOut').textContent='Demo mode: paste an API key below for live IRIS 5 translation, or use "Simulate a signed message".';return;}
  $('deafOut').textContent='Translating with '+$('model').value+' …';
  try{
-  const r=await fetch(API+'/sign/translations',{method:'POST',headers:{'Authorization':'Bearer '+key,'Content-Type':'application/json'},
-   body:JSON.stringify({model:$('model').value,video_base64:b64})});
-  const j=await r.json();
-  const text=j.text||j.transcript||(j.segments||[]).map(s=>s.text).join(' ')||JSON.stringify(j).slice(0,300);
+  const {status,json}=await apiCall('POST','/sign/translations',key,
+   {model:$('model').value,input:{data:b64,mime_type:mime||'video/mp4'}});
+  setStatus('Translation accepted: HTTP '+status+', job '+json.id+' ('+json.status+'). Polling…');
+  const done=await pollJob('/sign/translations/'+json.id,key,
+   s=>setStatus('Translation job '+json.id+': '+s+' …'));
+  const text=done.text||(done.segments||[]).map(s=>s.text).join(' ');
+  if(!text)throw new Error('Job completed but returned no text.');
+  setStatus('Translation completed (job '+json.id+').');
   propose(text);
- }catch(e){$('deafOut').textContent='Translation failed ('+e.message+'). Fallback: quick phrases or typed chat still work.';}
+ }catch(e){
+  setStatus('Translation ERROR: '+e.message);
+  $('deafOut').textContent='Translation failed: '+e.message+' — fallback: quick phrases or typed chat still work.';
+ }
 }
-$('vidFile').onchange=async e=>{const f=e.target.files[0];if(f)translateVideoB64(await fileToB64(f));};
+$('vidFile').onchange=async e=>{const f=e.target.files[0];if(f)translateVideoB64(await fileToB64(f),f.type||'video/mp4');};
 $('signBtn').onclick=()=>{
  if(!stream){$('deafOut').textContent='Start the camera first, upload a video, or simulate a message in demo mode.';return;}
  if(recorder&&recorder.state==='recording'){recorder.stop();$('signBtn').textContent='Translate my signing';return;}
  chunks=[];recorder=new MediaRecorder(stream);
  recorder.ondataavailable=e=>chunks.push(e.data);
- recorder.onstop=async()=>{const blob=new Blob(chunks,{type:recorder.mimeType});translateVideoB64(await fileToB64(blob));};
+ recorder.onstop=async()=>{const blob=new Blob(chunks,{type:recorder.mimeType});translateVideoB64(await fileToB64(blob),recorder.mimeType||'video/webm');};
  recorder.start();$('signBtn').textContent='Stop & translate';
  $('deafOut').textContent='Recording… sign now, then press Stop & translate.';
 };
@@ -165,15 +199,27 @@ $('avatarBtn').onclick=async()=>{
  const t=$('staffText').value.trim();if(!t)return;
  const key=$('apiKey').value.trim();
  if(!key){$('deafOut').textContent=t+'  [Demo mode: with an API key this reply is also signed by the Sign-Speak avatar.]';log('Staff',t);return;}
- $('deafOut').textContent='Generating signing avatar …';
+ $('deafOut').textContent=t;
+ $('avatarStatus').textContent='Generating signing avatar …';
  try{
-  const r=await fetch(API+'/sign/generations',{method:'POST',headers:{'Authorization':'Bearer '+key,'Content-Type':'application/json'},
-   body:JSON.stringify({text:t})});
-  const j=await r.json();
-  const url=j.video_url||j.url||j.output_url;
-  if(url){$('avatarVid').src=url;$('avatarVid').style.display='block';$('avatarVid').play();}
-  $('deafOut').textContent=t;log('Staff',t);
- }catch(e){$('deafOut').textContent=t+'  [Avatar failed: '+e.message+' — big text fallback shown.]';log('Staff',t);}
+  const {status,json}=await apiCall('POST','/sign/generations',key,
+   {model:'slg.3.md',input:{text:t},avatar:'default-female'});
+  setStatus('Generation accepted: HTTP '+status+', job '+json.id+' ('+json.status+'). Polling…');
+  $('avatarStatus').textContent='Avatar job '+json.id+': '+json.status+' …';
+  const done=await pollJob('/sign/generations/'+json.id,key,
+   s=>{$('avatarStatus').textContent='Avatar job '+json.id+': '+s+' …';});
+  const url=done.output&&done.output.url;
+  if(!url)throw new Error('Job completed but returned no output video URL.');
+  $('avatarVid').src=url;$('avatarVid').style.display='block';
+  $('avatarVid').play().catch(()=>{});
+  $('avatarStatus').textContent='Avatar ready (job '+json.id+').';
+  setStatus('Generation completed (job '+json.id+').');
+  log('Staff',t);
+ }catch(e){
+  $('avatarStatus').textContent='Avatar ERROR: '+e.message+' — big text above is the fallback.';
+  setStatus('Generation ERROR: '+e.message);
+  log('Staff',t);
+ }
 };
 $('clearBtn').onclick=()=>{$('logList').innerHTML='';};
 $('apiKey').oninput=()=>{
